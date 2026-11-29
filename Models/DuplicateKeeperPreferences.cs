@@ -35,6 +35,7 @@ namespace MediaFlux.Models
         public bool ForceAutomaticKeeperOnHighConfidenceNearTies { get; set; } = false;
         public double HighConfidenceNearTieThreshold { get; set; } = 99;
         public List<string> ExactPreferredLocations { get; set; } = new();
+        public string ExactPreferredDrive { get; set; } = string.Empty;
 
         public DuplicateKeeperPreferences Clone()
         {
@@ -56,7 +57,8 @@ namespace MediaFlux.Models
                 VisualConfidenceFloor = VisualConfidenceFloor,
                 ForceAutomaticKeeperOnHighConfidenceNearTies = ForceAutomaticKeeperOnHighConfidenceNearTies,
                 HighConfidenceNearTieThreshold = HighConfidenceNearTieThreshold,
-                ExactPreferredLocations = ExactPreferredLocations?.ToList() ?? new()
+                ExactPreferredLocations = ExactPreferredLocations?.ToList() ?? new(),
+                ExactPreferredDrive = ExactPreferredDrive
             };
         }
 
@@ -93,6 +95,10 @@ namespace MediaFlux.Models
             VisualQualityFloor = Math.Clamp(VisualQualityFloor, 25, 75);
             VisualConfidenceFloor = Math.Clamp(VisualConfidenceFloor, 76, 100);
             HighConfidenceNearTieThreshold = Math.Clamp(HighConfidenceNearTieThreshold, 76, 100);
+            string drive = (ExactPreferredDrive ?? string.Empty).Trim().ToUpperInvariant();
+            ExactPreferredDrive = drive.Length == 2 && drive[0] is >= 'A' and <= 'Z' && drive[1] == ':'
+                ? drive
+                : string.Empty;
             ExactPreferredLocations = (ExactPreferredLocations ?? new())
                 .Where(path => !string.IsNullOrWhiteSpace(path))
                 .Select(path => path.Trim().TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))

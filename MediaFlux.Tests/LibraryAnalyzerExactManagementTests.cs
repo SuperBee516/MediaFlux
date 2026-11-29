@@ -47,6 +47,98 @@ public sealed class LibraryAnalyzerExactManagementTests : IDisposable
     }
 
     [Fact]
+    public void ExactKeeperDriveTakesPriorityOnlyWhenCopiesSpanDrives()
+    {
+        ExactDuplicateMemberRecord other = Member(1, @"Z:\Media\Movie.mkv");
+        ExactDuplicateMemberRecord preferred = Member(2, @"w:\Media\Movie copy.mkv");
+        ExactDuplicateMemberRecord sameDrive = Member(3, @"W:\Other\Movie.mkv");
+        var preferences = new DuplicateKeeperPreferences
+        {
+            ExactPreferredDrive = " w: ",
+            ExactPreferredLocations = new() { @"Z:\Media" }
+        };
+
+        ExactDuplicateKeeperChoice crossDrive = ExactDuplicateKeeperPolicy.Select(new[] { other, preferred }, preferences);
+        Assert.Equal(preferred, crossDrive.Keeper);
+        Assert.Equal("Preferred drive W:", crossDrive.Reason);
+        Assert.Equal(sameDrive, ExactDuplicateKeeperPolicy.Select(new[] { other, preferred, sameDrive }, preferences).Keeper);
+        Assert.Equal(sameDrive, ExactDuplicateKeeperPolicy.Select(new[] { preferred, sameDrive }, preferences).Keeper);
+        Assert.Equal(other, ExactDuplicateKeeperPolicy.Select(new[] { Member(4, @"Z:\Other\Movie copy.mkv"), other }, preferences).Keeper);
+        Assert.Equal(other.FileId, ExactDuplicateKeeperPolicy.Select(new[] { other with { IsProtected = true }, preferred }, preferences).Keeper.FileId);
+        Assert.Equal(other.FileId, ExactDuplicateKeeperPolicy.Select(new[] { other with { IsManualKeeper = true }, preferred }, preferences).Keeper.FileId);
+        Assert.Equal(other, ExactDuplicateKeeperPolicy.Select(new[] { other, preferred }, new DuplicateKeeperPreferences()).Keeper);
+    }
+
+    [Fact]
+    public void ApplyingAndClearingDrivePreferenceRefreshesAnExistingCatalogGroup()
+    {
+        using SqliteLibraryCatalog catalog = CreateCatalog();
+        var writes = new List<LibraryHashWrite>();
+        byte[] hash = System.Security.Cryptography.SHA256.HashData(new byte[100]);
+        foreach ((string root, string name) in new[] { (@"W:\Media", "Movie copy.mkv"), (@"Z:\Media", "Movie.mkv") })
+        {
+            LibraryLocationRecord location = catalog.UpsertLocation(new LibraryLocationUpsert(root));
+            LibraryScanHandle scan = catalog.BeginScan(location.Id);
+            string path = Path.Combine(root, name);
+            var entry = new LibraryInventoryEntry(path, name, 100, new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+            var mutation = Assert.Single(catalog.UpsertInventoryBatchDetailed(scan, new[] { entry }, 1).Mutations);
+            catalog.CompleteScan(scan, new LibraryScanCompletion(LibraryScanStatus.Completed, 1, 0, 1, 0, 0, 0));
+            var candidate = new LibraryHashCandidate(mutation.FileId, path, path.ToUpperInvariant(), entry.SizeBytes, entry.LastWriteTimeUtc, "", "");
+            writes.Add(new LibraryHashWrite(candidate, hash));
+        }
+
+        catalog.SaveHashBatch(writes, LibraryHashKind.FullSha256, ExactDuplicateHashService.FullAlgorithm, ExactDuplicateHashService.FullVersion);
+        DuplicateAnalysisHandle run = catalog.BeginDuplicateAnalysis(ExactDuplicateHashService.QuickAlgorithm, ExactDuplicateHashService.QuickVersion,
+            ExactDuplicateHashService.FullAlgorithm, ExactDuplicateHashService.FullVersion);
+        Assert.Equal(1, catalog.RebuildExactDuplicateGroups(run, ExactDuplicateHashService.FullAlgorithm, ExactDuplicateHashService.FullVersion));
+        catalog.CompleteDuplicateAnalysis(run, new DuplicateAnalysisCompletion(DuplicateAnalysisStatus.Completed, 2, 0, 2, 1, 0));
+        long groupId = Assert.Single(catalog.QueryDuplicateGroups(new DuplicateGroupQuery()).Groups).GroupId;
+
+        using var coordinator = new LibraryDuplicateAnalysisCoordinator(catalog);
+        coordinator.RefreshKeeperRecommendations();
+        Assert.Equal(writes[1].Candidate.FileId, catalog.GetDuplicateGroup(groupId)!.SuggestedKeeperFileId);
+
+        coordinator.UpdateKeeperPreferences(new DuplicateKeeperPreferences { ExactPreferredDrive = "W:" });
+        coordinator.RefreshKeeperRecommendations();
+        Assert.Equal(writes[0].Candidate.FileId, catalog.GetDuplicateGroup(groupId)!.SuggestedKeeperFileId);
+
+        DuplicateCleanupPlanSummary plan = new LibraryDuplicateCleanupService(catalog, catalog)
+            .CreatePlan(new[] { groupId }, DuplicateCleanupAction.PermanentDelete);
+        Assert.Equal(1, plan.TotalItems);
+        Assert.Equal(writes[1].Candidate.FileId, Assert.Single(catalog.GetCleanupPlanItemsBatch(plan.PlanId, 0, 0, 10)).FileId);
+
+        coordinator.UpdateKeeperPreferences(new DuplicateKeeperPreferences());
+        coordinator.RefreshKeeperRecommendations();
+        Assert.Equal(writes[1].Candidate.FileId, catalog.GetDuplicateGroup(groupId)!.SuggestedKeeperFileId);
+    }
+
+    [Fact]
+    public void ExactKeeperDriveDropdownLoadsSavesAndClearsThePreference()
+    {
+        RunSta(() =>
+        {
+            using var form = new DuplicateKeeperPreferencesForm(
+                new DuplicateKeeperPreferences { ExactPreferredDrive = "W:" }, showExactDrivePreference: true);
+            ComboBox drive = Descendants<ComboBox>(form).Single(combo => combo.AccessibleName == "Preferred keeper drive");
+            Assert.Equal("W:", drive.SelectedItem);
+            drive.SelectedItem = "Z:";
+            form.Show();
+            Assert.IsAssignableFrom<Button>(form.AcceptButton).PerformClick();
+            Assert.Equal(DialogResult.OK, form.DialogResult);
+
+            var saved = System.Text.Json.JsonSerializer.Deserialize<DuplicateKeeperPreferences>(
+                System.Text.Json.JsonSerializer.Serialize(form.Preferences))!;
+            using var reopened = new DuplicateKeeperPreferencesForm(saved, showExactDrivePreference: true);
+            drive = Descendants<ComboBox>(reopened).Single(combo => combo.AccessibleName == "Preferred keeper drive");
+            Assert.Equal("Z:", drive.SelectedItem);
+            drive.SelectedItem = "No drive preference";
+            reopened.Show();
+            Assert.IsAssignableFrom<Button>(reopened.AcceptButton).PerformClick();
+            Assert.Equal(string.Empty, reopened.Preferences.ExactPreferredDrive);
+        });
+    }
+
+    [Fact]
     public void SelectAllExceptKeeperReturnsEveryOtherMember()
     {
         ExactDuplicateMemberRecord[] members = { Member(1, "a.mkv"), Member(2, "b.mkv"), Member(3, "c.mkv") };

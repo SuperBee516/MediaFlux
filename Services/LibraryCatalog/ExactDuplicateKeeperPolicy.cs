@@ -20,6 +20,7 @@ public static class ExactDuplicateKeeperPolicy
 
         var ranked = members
             .OrderByDescending(member => member.IsProtected)
+            .ThenByDescending(IsOnPreferredDrive)
             .ThenBy(member => PreferredLocationRank(member.FullPath, normalized.ExactPreferredLocations))
             .ThenBy(member => FileNamePenalty(member.FullPath))
             .ThenBy(member => FolderDepth(member.FullPath))
@@ -30,11 +31,21 @@ public static class ExactDuplicateKeeperPolicy
             .ThenBy(member => member.FileId)
             .First();
 
-        string reason = ranked.IsProtected ? "Protected copy"
-            : PreferredLocationRank(ranked.FullPath, normalized.ExactPreferredLocations) < int.MaxValue
-                ? "Preferred location, then clean/short path and oldest dates"
-                : "Clean/short path, folder depth, oldest creation and modification dates";
+        string reason = ranked switch
+        {
+            { IsProtected: true } => "Protected copy",
+            _ when IsOnPreferredDrive(ranked) && members.Any(member => !IsOnPreferredDrive(member))
+                => $"Preferred drive {normalized.ExactPreferredDrive}",
+            _ when PreferredLocationRank(ranked.FullPath, normalized.ExactPreferredLocations) < int.MaxValue
+                => "Preferred location, then clean/short path and oldest dates",
+            _ => "Clean/short path, folder depth, oldest creation and modification dates"
+        };
         return new ExactDuplicateKeeperChoice(ranked, reason);
+
+        bool IsOnPreferredDrive(ExactDuplicateMemberRecord member) =>
+            normalized.ExactPreferredDrive.Length > 0 &&
+            string.Equals(Path.GetPathRoot(member.FullPath)?.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                normalized.ExactPreferredDrive, StringComparison.OrdinalIgnoreCase);
     }
 
     private static int PreferredLocationRank(string path, IReadOnlyList<string> roots)
