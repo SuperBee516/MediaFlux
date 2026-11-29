@@ -32,6 +32,7 @@ namespace MediaFlux
         private int _duplicatePage;
         private long _duplicateTotal;
         private bool _loadingDuplicateGroups;
+        private bool _updatingExactKeeperRules;
         private CancellationTokenSource? _exactCleanupCancellation;
         private int _duplicateMemberLoadVersion;
         private readonly SemaphoreSlim _duplicateMemberRefreshLock = new(1, 1);
@@ -575,16 +576,24 @@ namespace MediaFlux
 
         private async void ExactKeeperRules_Click(object? sender, EventArgs e)
         {
-            using var dialog = new DuplicateKeeperPreferencesForm(_visualKeeperPreferences);
+            if (_updatingExactKeeperRules || _exactCleanupCancellation != null) return;
+            using var dialog = new DuplicateKeeperPreferencesForm(_visualKeeperPreferences, showExactDrivePreference: true);
             if (dialog.ShowDialog(this) != DialogResult.OK) return;
-            _visualKeeperPreferences = dialog.Preferences.Clone();
-            _reviewOptions.KeeperPreferencesChanged?.Invoke(_visualKeeperPreferences.Clone());
-            await Task.Run(() =>
+            _updatingExactKeeperRules = true;
+            try
             {
-                _runtime.UpdateExactKeeperPreferences(_visualKeeperPreferences);
-                _runtime.Duplicates.RefreshKeeperRecommendations();
-            });
-            await RefreshDuplicateGroupsAsync();
+                var preferences = dialog.Preferences.Clone();
+                _visualKeeperPreferences = preferences;
+                _reviewOptions.KeeperPreferencesChanged?.Invoke(preferences.Clone());
+                await Task.Run(() =>
+                {
+                    _runtime.UpdateExactKeeperPreferences(preferences);
+                    _runtime.Duplicates.RefreshKeeperRecommendations();
+                });
+                await RefreshDuplicateGroupsAsync();
+            }
+            catch (Exception ex) { ShowError("Exact duplicate keeper rules could not be applied.", ex); }
+            finally { _updatingExactKeeperRules = false; }
         }
 
         private void SelectAllExceptKeeper_Click(object? sender, EventArgs e) => SelectAllExceptKeeper();
@@ -627,7 +636,7 @@ namespace MediaFlux
             DuplicateCleanupAction action,
             IReadOnlyCollection<ExactCleanupCandidate>? approvedCandidates = null)
         {
-            if (groupIds is { Count: 0 }) return;
+            if (_updatingExactKeeperRules || groupIds is { Count: 0 }) return;
             string quarantine = _cleanupOptions.QuarantineFolder;
             if (action == DuplicateCleanupAction.Quarantine && !Directory.Exists(quarantine))
             {

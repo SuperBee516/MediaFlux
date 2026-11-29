@@ -153,15 +153,14 @@ namespace MediaFlux.Services.LibraryCatalog
             int offset = 0;
             while (true)
             {
-                ExactDuplicateGroupPage page = _catalog.QueryDuplicateGroups(new DuplicateGroupQuery(Offset: offset, Limit: 500));
+                ExactDuplicateGroupPage page = _catalog.QueryDuplicateGroups(new DuplicateGroupQuery(
+                    Offset: offset, Limit: 500, IncludeInactive: true));
                 if (page.Groups.Count == 0) return;
                 foreach (ExactDuplicateGroupRecord group in page.Groups)
                 {
                     IReadOnlyList<ExactDuplicateMemberRecord> members = _catalog.GetDuplicateGroupMembers(group.GroupId);
                     if (members.Count == 0 || members.Any(member => member.IsManualKeeper)) continue;
-                    DuplicateKeeperPreferences preferences;
-                    lock (_sync) preferences = _keeperPreferences.Clone();
-                    _catalog.SetSuggestedKeeper(group.GroupId, ExactDuplicateKeeperPolicy.Select(members, preferences).Keeper.FileId);
+                    SaveKeeperRecommendation(group.GroupId, members);
                 }
                 offset += page.Groups.Count;
                 if (offset >= page.TotalCount) return;
@@ -215,7 +214,8 @@ namespace MediaFlux.Services.LibraryCatalog
                 groups = _catalog.RebuildExactDuplicateGroups(run, ExactDuplicateHashService.FullAlgorithm, ExactDuplicateHashService.FullVersion);
                 // Group replacement is atomic. Once it commits, finish keeper scoring so a
                 // late cancellation cannot expose a partially published result generation.
-                await ScoreKeepersAsync(run, CancellationToken.None).ConfigureAwait(false);
+                ScoreAndPublishKeepers(run, new DuplicateAnalysisCompletion(
+                    DuplicateAnalysisStatus.Completed, sizeCandidates, quick, full, groups, errors, ""));
                 status = DuplicateAnalysisStatus.Completed;
             }
             catch (OperationCanceledException)
@@ -233,7 +233,7 @@ namespace MediaFlux.Services.LibraryCatalog
             {
                 Volatile.Write(ref _waitingForAnalyzer, 0);
                 analysisLease?.Dispose();
-                if (run != null)
+                if (run != null && status != DuplicateAnalysisStatus.Completed)
                     _catalog.CompleteDuplicateAnalysis(run, new DuplicateAnalysisCompletion(status, sizeCandidates, quick, full, groups, errors, errorText));
                 lock (_sync)
                 {
@@ -297,26 +297,47 @@ namespace MediaFlux.Services.LibraryCatalog
             return (completed, errors);
         }
 
-        private Task ScoreKeepersAsync(DuplicateAnalysisHandle run, CancellationToken cancellationToken)
+        private void ScoreAndPublishKeepers(DuplicateAnalysisHandle run, DuplicateAnalysisCompletion completion)
+        {
+            while (true)
+            {
+                DuplicateKeeperPreferences preferences;
+                lock (_sync) preferences = _keeperPreferences;
+                ScoreKeepers(run, preferences);
+                lock (_sync)
+                {
+                    // A rules refresh can only see published groups. Rescore this run if
+                    // the preferences changed before it was ready to publish.
+                    if (!ReferenceEquals(preferences, _keeperPreferences)) continue;
+                    _catalog.CompleteDuplicateAnalysis(run, completion);
+                    return;
+                }
+            }
+        }
+
+        private void ScoreKeepers(DuplicateAnalysisHandle run, DuplicateKeeperPreferences preferences)
         {
             long after = 0;
             while (true)
             {
                 IReadOnlyList<long> ids = _catalog.GetDuplicateGroupIds(run.RunId, after, 500);
-                if (ids.Count == 0) return Task.CompletedTask;
+                if (ids.Count == 0) return;
                 foreach (long id in ids)
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
                     IReadOnlyList<ExactDuplicateMemberRecord> members = _catalog.GetDuplicateGroupMembers(id);
                     foreach (ExactDuplicateMemberRecord member in members.Where(member => !member.IsProtected && _isProtectedPath(member.FullPath)))
                         _catalog.SetFileProtection(member.FileId, true, "Configured duplicate reference path");
                     members = _catalog.GetDuplicateGroupMembers(id);
-                    DuplicateKeeperPreferences preferences;
-                    lock (_sync) preferences = _keeperPreferences.Clone();
                     _catalog.SetSuggestedKeeper(id, ExactDuplicateKeeperPolicy.Select(members, preferences).Keeper.FileId);
                 }
                 after = ids[^1];
             }
+        }
+
+        private void SaveKeeperRecommendation(long groupId, IReadOnlyList<ExactDuplicateMemberRecord> members)
+        {
+            lock (_sync)
+                _catalog.SetSuggestedKeeper(groupId, ExactDuplicateKeeperPolicy.Select(members, _keeperPreferences).Keeper.FileId);
         }
 
         internal static DuplicateItem ToLegacyItem(ExactDuplicateMemberRecord item) => new(

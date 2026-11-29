@@ -5,6 +5,12 @@ All notable changes to MediaFlux are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.5] - 2026-11-29
+
+### Added
+
+- Added a preferred drive rule for automatic keepers in Library Analyzer exact duplicates. Copies on the selected drive are favored when a group spans drives, while existing keeper rules remain in effect when copies share a drive.
+
 ## [1.9.4] - 2026-11-23
 
 ### Fixed

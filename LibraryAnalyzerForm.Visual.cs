@@ -385,6 +385,7 @@ namespace MediaFlux
 
         private async void VisualKeeperRules_Click(object? sender, EventArgs e)
         {
+            if (_updatingExactKeeperRules) return;
             using var dialog = new DuplicateKeeperPreferencesForm(_visualKeeperPreferences, DuplicateKeeperScoringContext.Visual);
             if (dialog.ShowDialog(this) != DialogResult.OK) return;
             _visualKeeperPreferences = dialog.Preferences.Clone();

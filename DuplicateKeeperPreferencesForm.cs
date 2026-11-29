@@ -26,19 +26,22 @@ namespace MediaFlux
         private readonly Label _profileDescription = new();
         private readonly Label _preview = new();
         private readonly TextBox _exactPreferredLocations = new();
+        private readonly ComboBox _exactPreferredDrive = new() { DropDownStyle = ComboBoxStyle.DropDownList };
         private readonly DuplicateKeeperScoringContext _scoringContext;
 
         public DuplicateKeeperPreferences Preferences { get; private set; }
 
         public DuplicateKeeperPreferencesForm(
             DuplicateKeeperPreferences preferences,
-            DuplicateKeeperScoringContext scoringContext = DuplicateKeeperScoringContext.Standard)
+            DuplicateKeeperScoringContext scoringContext = DuplicateKeeperScoringContext.Standard,
+            bool showExactDrivePreference = false)
         {
             _scoringContext = scoringContext;
             Preferences = preferences.Clone();
             Preferences.Normalize();
 
-            Text = scoringContext == DuplicateKeeperScoringContext.Visual
+            Text = showExactDrivePreference ? "Exact Duplicate Keeper Rules"
+                : scoringContext == DuplicateKeeperScoringContext.Visual
                 ? "Visual Duplicate Keeper Rules"
                 : "Duplicate Keeper Preferences";
             StartPosition = FormStartPosition.CenterParent;
@@ -53,7 +56,7 @@ namespace MediaFlux
                 Dock = DockStyle.Fill,
                 Padding = new Padding(14),
                 ColumnCount = 2,
-                RowCount = 20
+                RowCount = showExactDrivePreference ? 22 : 20
             };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 235));
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -180,6 +183,29 @@ namespace MediaFlux
             layout.SetColumnSpan(exactHint, 2);
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
 
+            int nextRow = 18;
+            if (showExactDrivePreference)
+            {
+                _exactPreferredDrive.AccessibleName = "Preferred keeper drive";
+                _exactPreferredDrive.Items.Add("No drive preference");
+                for (char drive = 'A'; drive <= 'Z'; drive++)
+                    _exactPreferredDrive.Items.Add($"{drive}:");
+                _exactPreferredDrive.SelectedIndex = Preferences.ExactPreferredDrive.Length == 0
+                    ? 0
+                    : _exactPreferredDrive.Items.IndexOf(Preferences.ExactPreferredDrive);
+                AddRow(layout, nextRow++, "Preferred keeper drive", _exactPreferredDrive, 31);
+
+                var driveHint = new Label
+                {
+                    Dock = DockStyle.Fill,
+                    ForeColor = SystemColors.GrayText,
+                    Text = "Favors this drive when exact copies span drives. Manual keepers and protected copies take priority."
+                };
+                layout.Controls.Add(driveHint, 0, nextRow++);
+                layout.SetColumnSpan(driveHint, 2);
+                layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
+            }
+
             var previewBox = new GroupBox
             {
                 Text = "Live example",
@@ -189,7 +215,7 @@ namespace MediaFlux
             _preview.Dock = DockStyle.Fill;
             _preview.AutoSize = false;
             previewBox.Controls.Add(_preview);
-            layout.Controls.Add(previewBox, 0, 18);
+            layout.Controls.Add(previewBox, 0, nextRow++);
             layout.SetColumnSpan(previewBox, 2);
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 105));
 
@@ -204,10 +230,9 @@ namespace MediaFlux
             ok.Click += SaveAndClose;
             buttons.Controls.Add(cancel);
             buttons.Controls.Add(ok);
-            layout.Controls.Add(buttons, 0, 19);
+            layout.Controls.Add(buttons, 0, nextRow);
             layout.SetColumnSpan(buttons, 2);
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
-            layout.RowCount = 20;
 
             AcceptButton = ok;
             CancelButton = cancel;
@@ -319,7 +344,10 @@ namespace MediaFlux
                 VisualConfidenceFloor = (double)_visualConfidenceFloor.Value,
                 ForceAutomaticKeeperOnHighConfidenceNearTies = _forceHighConfidenceNearTie.Checked,
                 HighConfidenceNearTieThreshold = (double)_highConfidenceNearTieThreshold.Value,
-                ExactPreferredLocations = _exactPreferredLocations.Lines.ToList()
+                ExactPreferredLocations = _exactPreferredLocations.Lines.ToList(),
+                ExactPreferredDrive = _exactPreferredDrive.SelectedIndex < 0
+                    ? Preferences.ExactPreferredDrive
+                    : _exactPreferredDrive.SelectedIndex == 0 ? string.Empty : _exactPreferredDrive.Text
             };
             result.Normalize();
             return result;
